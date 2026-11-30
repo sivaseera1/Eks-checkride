@@ -8,15 +8,16 @@ Target environment:
 - Namespace: `siva-p`
 
 ## Project Structure
-- `backend/` — Python HTTP API & static asset server (`backend/app.py`)
-- `frontend/` — Vite + React UI (`frontend/src/`, builds to `backend/static/`)
-- `k8s/` — Kubernetes Deployment, Service, PDB, and HPA manifests
-- `Dockerfile` — Multi-stage Node + Python container build
+- `backend/` — Python HTTP API (`backend/app.py`)
+- `frontend/` — Vite + React UI (`frontend/src/`) packaged with Nginx (`frontend/Dockerfile`, `frontend/nginx.conf`)
+- `k8s/` — Kubernetes Deployments, Services, PDB, and HPA manifests
+- `Dockerfile` — Backend container build (`retail-order-api`)
+- `frontend/Dockerfile` — Frontend container build (`retail-order-frontend`)
 
 ## Frontend
-An integrated React web dashboard (`frontend/`, built to `backend/static/`) is served directly by `backend/app.py` on port `8080` (no extra deployment, Service, or cluster quota required):
-- Open `http://localhost:8081/` in a browser (or `http://localhost:8081/ui`) after port-forwarding to inspect order tracking, traffic bursts, Kubernetes probe status, and the `/break` self-healing trigger.
-- Non-HTML API clients (`curl http://localhost:8081/`) continue to receive JSON service metadata.
+The React web dashboard (`frontend/`) is deployed as its own Kubernetes Deployment (`retail-order-frontend`) and ClusterIP Service (`retail-order-frontend`) in namespace `siva-p`. Nginx serves the compiled SPA on port `8080` and proxies `/api/*`, `/healthz`, `/ready`, `/startup`, `/metrics`, and `/break` to `retail-order-api.siva-p.svc.cluster.local`:
+- Open `http://localhost:8081/` in a browser after port-forwarding `service/retail-order-frontend` (`kubectl port-forward service/retail-order-frontend 8081:80 -n siva-p`) to inspect order tracking, traffic bursts, Kubernetes probe status, and the `/break` self-healing trigger.
+- Non-HTML API clients hitting `service/retail-order-api` directly continue to receive JSON service metadata.
 
 ## Safety
 This package does not create a Namespace, ALB/Ingress, cluster, add-ons, monitoring,

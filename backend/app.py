@@ -197,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
         elif p.startswith("/static/"):
             self._send_static(p[len("/static/"):])
         elif p == "/":
-            if wants_html(self.headers):
+            if wants_html(self.headers) and os.path.isfile(os.path.join(STATIC_DIR, "index.html")):
                 self._send_static("index.html")
             else:
                 self._send(200, json.dumps({"service": "order-tracking", "version": VERSION, "pod": POD, "zone": ZONE}))

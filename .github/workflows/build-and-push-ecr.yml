@@ -27,6 +27,7 @@ env:
   EKS_CLUSTER: eks-checkride-shared
   EKS_NAMESPACE: siva-p
   EKS_DEPLOYMENT: retail-order-api
+  FRONTEND_DEPLOYMENT: retail-order-frontend
   CONTAINER_NAME: app
 
 jobs:
@@ -51,7 +52,7 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and Push Docker Image
+      - name: Build and Push Backend & Frontend Images
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
@@ -61,13 +62,22 @@ jobs:
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
 
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:frontend-$IMAGE_TAG ./frontend
+          docker tag $ECR_REGISTRY/$ECR_REPOSITORY:frontend-$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY:frontend-latest
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:frontend-$IMAGE_TAG
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:frontend-latest
+
       - name: Configure kubectl for Amazon EKS
         run: |
           aws eks update-kubeconfig \
             --region $AWS_REGION \
             --name $EKS_CLUSTER
 
-      - name: Deploy image and version to EKS
+      - name: Ensure backend Service exists
+        run: |
+          kubectl -n "$EKS_NAMESPACE" get service retail-order-api >/dev/null 2>&1 || kubectl apply -f k8s/service.yaml
+
+      - name: Deploy backend image and version to EKS
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
@@ -76,18 +86,38 @@ jobs:
         run: |
           SHORT_SHA=$(printf "%.7s" "$IMAGE_TAG")
           export APP_VERSION="${CUSTOM_VERSION:-v${RUN_NUMBER}-${SHORT_SHA}}"
-          echo "Deploying image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG APP_VERSION=$APP_VERSION"
+          echo "Deploying backend image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG APP_VERSION=$APP_VERSION"
           PATCH=$(python -c 'import json, os; print(json.dumps({"spec":{"template":{"spec":{"containers":[{"name":os.environ["CONTAINER_NAME"],"image":os.environ["ECR_REGISTRY"]+"/"+os.environ["ECR_REPOSITORY"]+":"+os.environ["IMAGE_TAG"],"env":[{"name":"APP_VERSION","value":os.environ["APP_VERSION"]}]}]}}}}))')
           kubectl -n "$EKS_NAMESPACE" patch "deployment/$EKS_DEPLOYMENT" --type=strategic --patch "$PATCH"
 
-      - name: Verify deployment rollout
+      - name: Deploy frontend Deployment and Service to EKS
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          echo "Deploying frontend image=$ECR_REGISTRY/$ECR_REPOSITORY:frontend-$IMAGE_TAG"
+          python - <<'EOF' | kubectl apply -f -
+          import os
+          with open("k8s/frontend-deployment.yaml", "r", encoding="utf-8") as f:
+              manifest = f.read()
+          old = "783764579167.dkr.ecr.ap-south-1.amazonaws.com/checkride/siva-p:frontend-latest"
+          new = f"{os.environ['ECR_REGISTRY']}/{os.environ['ECR_REPOSITORY']}:frontend-{os.environ['IMAGE_TAG']}"
+          assert old in manifest, "Frontend image placeholder not found"
+          print(manifest.replace(old, new), end="")
+          EOF
+          kubectl apply -f k8s/frontend-service.yaml
+
+      - name: Verify rollouts
         run: |
           kubectl -n $EKS_NAMESPACE rollout status \
             deployment/$EKS_DEPLOYMENT \
             --timeout=180s
+          kubectl -n $EKS_NAMESPACE rollout status \
+            deployment/$FRONTEND_DEPLOYMENT \
+            --timeout=180s
 
-      - name: Verify deployed application
+      - name: Verify deployed applications
         run: |
-          kubectl -n $EKS_NAMESPACE get deployment $EKS_DEPLOYMENT
-          kubectl -n $EKS_NAMESPACE get pods -l app=retail-order-api
-
+          kubectl -n $EKS_NAMESPACE get deployments
+          kubectl -n $EKS_NAMESPACE get services
+          kubectl -n $EKS_NAMESPACE get pods -o wide
