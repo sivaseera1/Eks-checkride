@@ -13,14 +13,17 @@ on:
   workflow_dispatch:
     inputs:
       app_version:
-        description: "APP_VERSION to deploy (v1, v2, or v3)"
+        description: "APP_VERSION to deploy (auto increments v1..v5, or pick explicitly)"
         required: false
         type: choice
-        default: "v1"
+        default: "auto"
         options:
+          - auto
           - v1
           - v2
           - v3
+          - v4
+          - v5
 
 permissions:
   contents: read
@@ -57,12 +60,45 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
+      - name: Configure kubectl for Amazon EKS
+        run: |
+          aws eks update-kubeconfig \
+            --region $AWS_REGION \
+            --name $EKS_CLUSTER
+
+      - name: Resolve target APP_VERSION (v1..v5)
+        id: version
+        env:
+          CUSTOM_VERSION: ${{ inputs.app_version }}
+        run: |
+          CURRENT_VERSION=$(kubectl -n "$EKS_NAMESPACE" get deployment "$EKS_DEPLOYMENT" \
+            -o jsonpath='{.spec.template.spec.containers[?(@.name=="'"$CONTAINER_NAME"'")].env[?(@.name=="APP_VERSION")].value}' 2>/dev/null || true)
+          export CURRENT_VERSION
+          NEXT_VERSION=$(python - <<'EOF'
+          import os, re
+          custom = os.environ.get("CUSTOM_VERSION", "").strip()
+          if custom and custom != "auto":
+              print(custom)
+          else:
+              cur = os.environ.get("CURRENT_VERSION", "").strip()
+              m = re.fullmatch(r"v([1-5])", cur)
+              if not m:
+                  print("v1")
+              else:
+                  n = int(m.group(1))
+                  print(f"v{(n % 5) + 1}")
+          EOF
+          )
+          echo "Current cluster APP_VERSION=${CURRENT_VERSION:-<none>} -> Target APP_VERSION=$NEXT_VERSION"
+          echo "app_version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Build and Push Backend & Frontend Images
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
-          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
+          docker build --build-arg APP_VERSION="$APP_VERSION" -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
           docker tag $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY:latest
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
@@ -72,33 +108,41 @@ jobs:
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:frontend-$IMAGE_TAG
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:frontend-latest
 
-      - name: Configure kubectl for Amazon EKS
-        run: |
-          aws eks update-kubeconfig \
-            --region $AWS_REGION \
-            --name $EKS_CLUSTER
-
       - name: Ensure backend Service exists
         run: |
           kubectl -n "$EKS_NAMESPACE" get service retail-order-api >/dev/null 2>&1 || kubectl apply -f k8s/service.yaml
 
       - name: Deploy backend image and version to EKS
+        id: deploy-backend
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
-          CUSTOM_VERSION: ${{ inputs.app_version }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
-          export APP_VERSION="${CUSTOM_VERSION:-v1}"
-          echo "Deploying backend image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG APP_VERSION=$APP_VERSION"
+          PREV_REV=$(kubectl -n "$EKS_NAMESPACE" get deployment "$EKS_DEPLOYMENT" \
+            -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null || true)
+          echo "prev_rev=$PREV_REV" >> "$GITHUB_OUTPUT"
+          echo "Deploying backend image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG APP_VERSION=$APP_VERSION (prev_rev=${PREV_REV:-none})"
           PATCH=$(python -c 'import json, os; print(json.dumps({"spec":{"template":{"spec":{"containers":[{"name":os.environ["CONTAINER_NAME"],"image":os.environ["ECR_REGISTRY"]+"/"+os.environ["ECR_REPOSITORY"]+":"+os.environ["IMAGE_TAG"],"env":[{"name":"APP_VERSION","value":os.environ["APP_VERSION"]}]}]}}}}))')
           kubectl -n "$EKS_NAMESPACE" patch "deployment/$EKS_DEPLOYMENT" --type=strategic --patch "$PATCH"
+          echo "patched=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify backend rollout
+        run: |
+          kubectl -n "$EKS_NAMESPACE" rollout status \
+            "deployment/$EKS_DEPLOYMENT" \
+            --timeout=180s
 
       - name: Deploy frontend Deployment and Service to EKS
+        id: deploy-frontend
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          echo "Deploying frontend image=$ECR_REGISTRY/$ECR_REPOSITORY:frontend-$IMAGE_TAG"
+          PREV_REV=$(kubectl -n "$EKS_NAMESPACE" get deployment "$FRONTEND_DEPLOYMENT" \
+            -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null || true)
+          echo "prev_rev=$PREV_REV" >> "$GITHUB_OUTPUT"
+          echo "Deploying frontend image=$ECR_REGISTRY/$ECR_REPOSITORY:frontend-$IMAGE_TAG (prev_rev=${PREV_REV:-none})"
           python - <<'EOF' | kubectl apply -f -
           import os
           with open("k8s/frontend-deployment.yaml", "r", encoding="utf-8") as f:
@@ -109,15 +153,45 @@ jobs:
           print(manifest.replace(old, new), end="")
           EOF
           kubectl apply -f k8s/frontend-service.yaml
+          echo "patched=true" >> "$GITHUB_OUTPUT"
 
-      - name: Verify rollouts
+      - name: Verify frontend rollout
         run: |
-          kubectl -n $EKS_NAMESPACE rollout status \
-            deployment/$EKS_DEPLOYMENT \
+          kubectl -n "$EKS_NAMESPACE" rollout status \
+            "deployment/$FRONTEND_DEPLOYMENT" \
             --timeout=180s
-          kubectl -n $EKS_NAMESPACE rollout status \
-            deployment/$FRONTEND_DEPLOYMENT \
-            --timeout=180s
+
+      - name: Rollback failed deployment on rollout error
+        if: failure() && (steps.deploy-backend.outputs.patched == 'true' || steps.deploy-frontend.outputs.patched == 'true')
+        env:
+          BACKEND_PATCHED: ${{ steps.deploy-backend.outputs.patched }}
+          BACKEND_PREV_REV: ${{ steps.deploy-backend.outputs.prev_rev }}
+          FRONTEND_PATCHED: ${{ steps.deploy-frontend.outputs.patched }}
+          FRONTEND_PREV_REV: ${{ steps.deploy-frontend.outputs.prev_rev }}
+        run: |
+          rollback_if_needed() {
+            local dep="$1"
+            local patched="$2"
+            local prev_rev="$3"
+            if [ "$patched" != "true" ]; then
+              return 0
+            fi
+            if ! kubectl -n "$EKS_NAMESPACE" rollout status "deployment/$dep" --timeout=5s >/dev/null 2>&1; then
+              echo "::warning::Rolling update failed for $dep; rolling back to previous revision (${prev_rev:-previous})..."
+              if [ -n "$prev_rev" ]; then
+                kubectl -n "$EKS_NAMESPACE" rollout undo "deployment/$dep" --to-revision="$prev_rev"
+              else
+                kubectl -n "$EKS_NAMESPACE" rollout undo "deployment/$dep"
+              fi
+              kubectl -n "$EKS_NAMESPACE" rollout status "deployment/$dep" --timeout=180s
+            fi
+          }
+
+          rollback_if_needed "$EKS_DEPLOYMENT" "$BACKEND_PATCHED" "$BACKEND_PREV_REV"
+          rollback_if_needed "$FRONTEND_DEPLOYMENT" "$FRONTEND_PATCHED" "$FRONTEND_PREV_REV"
+
+          kubectl -n "$EKS_NAMESPACE" get deployments
+          kubectl -n "$EKS_NAMESPACE" get pods -o wide
 
       - name: Verify deployed applications
         run: |
