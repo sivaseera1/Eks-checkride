@@ -192,6 +192,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         elif p in ("/ui", "/ui/", "/index.html"):
             self._send_static("index.html")
+        elif p.startswith("/assets/"):
+            self._send_static(p.lstrip("/"))
         elif p.startswith("/static/"):
             self._send_static(p[len("/static/"):])
         elif p == "/":

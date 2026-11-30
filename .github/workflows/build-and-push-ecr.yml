@@ -5,10 +5,17 @@ on:
     branches:
       - main
     paths:
-      - "app/**"
+      - "backend/**"
+      - "frontend/**"
       - "k8s/**"
+      - "Dockerfile"
       - ".github/workflows/**"
   workflow_dispatch:
+    inputs:
+      app_version:
+        description: "Optional APP_VERSION override (e.g. v2). Defaults to v<run>-<sha>."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -32,7 +39,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate Python application
-        run: python -m py_compile app/app.py
+        run: python -m py_compile backend/app.py
 
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
@@ -49,7 +56,7 @@ jobs:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG ./app
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
           docker tag $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY:latest
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
@@ -60,14 +67,18 @@ jobs:
             --region $AWS_REGION \
             --name $EKS_CLUSTER
 
-      - name: Deploy image to EKS
+      - name: Deploy image and version to EKS
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
+          CUSTOM_VERSION: ${{ inputs.app_version }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          kubectl -n $EKS_NAMESPACE set image \
-            deployment/$EKS_DEPLOYMENT \
-            $CONTAINER_NAME=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          SHORT_SHA=$(printf "%.7s" "$IMAGE_TAG")
+          export APP_VERSION="${CUSTOM_VERSION:-v${RUN_NUMBER}-${SHORT_SHA}}"
+          echo "Deploying image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG APP_VERSION=$APP_VERSION"
+          PATCH=$(python -c 'import json, os; print(json.dumps({"spec":{"template":{"spec":{"containers":[{"name":os.environ["CONTAINER_NAME"],"image":os.environ["ECR_REGISTRY"]+"/"+os.environ["ECR_REPOSITORY"]+":"+os.environ["IMAGE_TAG"],"env":[{"name":"APP_VERSION","value":os.environ["APP_VERSION"]}]}]}}}}))')
+          kubectl -n "$EKS_NAMESPACE" patch "deployment/$EKS_DEPLOYMENT" --type=strategic --patch "$PATCH"
 
       - name: Verify deployment rollout
         run: |

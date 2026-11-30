@@ -7,11 +7,16 @@ Target environment:
 - Region: `ap-south-1`
 - Namespace: `siva-p`
 
-## Frontend requirement
-A frontend is **not required** for the EKS reliability checkride. The demo is API-focused.
-Use curl/PowerShell, port-forward, Kubernetes status, rollout history, logs and metrics.
-A frontend/dashboard can be added optionally, but it is not needed to demonstrate HA,
-health probes, rolling updates, self-healing, PDB, scaling, and rollback.
+## Project Structure
+- `backend/` — Python HTTP API & static asset server (`backend/app.py`)
+- `frontend/` — Vite + React UI (`frontend/src/`, builds to `backend/static/`)
+- `k8s/` — Kubernetes Deployment, Service, PDB, and HPA manifests
+- `Dockerfile` — Multi-stage Node + Python container build
+
+## Frontend
+An integrated React web dashboard (`frontend/`, built to `backend/static/`) is served directly by `backend/app.py` on port `8080` (no extra deployment, Service, or cluster quota required):
+- Open `http://localhost:8081/` in a browser (or `http://localhost:8081/ui`) after port-forwarding to inspect order tracking, traffic bursts, Kubernetes probe status, and the `/break` self-healing trigger.
+- Non-HTML API clients (`curl http://localhost:8081/`) continue to receive JSON service metadata.
 
 ## Safety
 This package does not create a Namespace, ALB/Ingress, cluster, add-ons, monitoring,
@@ -39,7 +44,7 @@ Run from this folder (Docker must be available). Replace the ECR URI if required
 ```powershell
 $ECR = "783764579167.dkr.ecr.ap-south-1.amazonaws.com/checkride/siva-p"
 aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin 783764579167.dkr.ecr.ap-south-1.amazonaws.com
-docker build -t checkride-demo:demo-v1 .\app
+docker build -t checkride-demo:demo-v1 .
 docker tag checkride-demo:demo-v1 "$ECR:demo-v1"
 docker push "$ECR:demo-v1"
 ```

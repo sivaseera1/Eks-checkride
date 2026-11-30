@@ -7,3 +7,7 @@ __pycache__/
 venv/
 .vscode/
 .idea/
+node_modules/
+backend/static/
+
+
