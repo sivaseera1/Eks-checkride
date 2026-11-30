@@ -13,9 +13,14 @@ on:
   workflow_dispatch:
     inputs:
       app_version:
-        description: "Optional APP_VERSION override (e.g. v2). Defaults to v<run>-<sha>."
+        description: "APP_VERSION to deploy (v1, v2, or v3)"
         required: false
-        default: ""
+        type: choice
+        default: "v1"
+        options:
+          - v1
+          - v2
+          - v3
 
 permissions:
   contents: read
@@ -82,10 +87,8 @@ jobs:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
           CUSTOM_VERSION: ${{ inputs.app_version }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          SHORT_SHA=$(printf "%.7s" "$IMAGE_TAG")
-          export APP_VERSION="${CUSTOM_VERSION:-v${RUN_NUMBER}-${SHORT_SHA}}"
+          export APP_VERSION="${CUSTOM_VERSION:-v1}"
           echo "Deploying backend image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG APP_VERSION=$APP_VERSION"
           PATCH=$(python -c 'import json, os; print(json.dumps({"spec":{"template":{"spec":{"containers":[{"name":os.environ["CONTAINER_NAME"],"image":os.environ["ECR_REGISTRY"]+"/"+os.environ["ECR_REPOSITORY"]+":"+os.environ["IMAGE_TAG"],"env":[{"name":"APP_VERSION","value":os.environ["APP_VERSION"]}]}]}}}}))')
           kubectl -n "$EKS_NAMESPACE" patch "deployment/$EKS_DEPLOYMENT" --type=strategic --patch "$PATCH"
