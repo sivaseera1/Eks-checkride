@@ -1,25 +1,25 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: checkride-demo
+  name: retail-order-api
   namespace: siva-p
 spec:
   minAvailable: 2
   selector:
     matchLabels:
-      app: checkride-demo
+      app: retail-order-api
 ---
 # Apply only after checking namespace quota and cluster capacity.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: checkride-demo
+  name: retail-order-api
   namespace: siva-p
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: checkride-demo
+    name: retail-order-api
   minReplicas: 3
   maxReplicas: 5
   metrics:
@@ -29,3 +29,4 @@ spec:
         target:
           type: Utilization
           averageUtilization: 60
+

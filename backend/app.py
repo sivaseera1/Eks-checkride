@@ -1,4 +1,4 @@
-"""Order-tracking demo service and integrated frontend for the EKS checkride.
+﻿"""Order-tracking demo service and integrated frontend for the EKS checkride.
 
 Standard library only. Behaviour is controlled by environment variables so the
 same image can play v1 (healthy), v2 (healthy) and v3 (broken):
@@ -81,7 +81,11 @@ def detect_zone():
 ZONE = detect_zone()
 
 START = time.time()
-state = {"shutting_down": False, "live": True}
+state = {
+    "shutting_down": False,
+    "live": True,
+    "ready_fail": False
+}
 lock = threading.Lock()
 counts = {}          # (path_group, status) -> count
 latency_sum = {"sum": 0.0, "count": 0}
@@ -90,9 +94,13 @@ latency_sum = {"sum": 0.0, "count": 0}
 def started():
     return time.time() - START >= STARTUP_DELAY
 
-
 def is_ready():
-    return started() and not state["shutting_down"] and not READY_FAIL
+    return (
+        started()
+        and not state["shutting_down"]
+        and not READY_FAIL
+        and not state["ready_fail"]
+    )
 
 
 def record(group, status, dur):
@@ -204,15 +212,33 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
+
     def do_POST(self):
         p = self.path.split("?")[0]
+
         if p == "/break":
             state["live"] = False
             self._send(200, json.dumps({"live": False}))
+
+        elif p == "/ready-break":
+            state["ready_fail"] = True
+            self._send(200, json.dumps({
+                "ready": False,
+                "message": "Readiness failure enabled",
+                "pod": POD
+            }))
+
+        elif p == "/ready-restore":
+            state["ready_fail"] = False
+            self._send(200, json.dumps({
+                "ready": is_ready(),
+                "message": "Readiness failure disabled",
+                "pod": POD
+            }))
+
         else:
             self._send(404, json.dumps({"error": "not found"}))
-
-
+    
 def metrics():
     lines = [
         "# HELP http_requests_total API requests by status code",
@@ -253,3 +279,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
