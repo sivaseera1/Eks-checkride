@@ -27,7 +27,7 @@ export default function TopBar({ version, pod, zone, probes }) {
           <span id="hdr-pod" className="mono-val">{pod || "--"}</span>
         </div>
         <div className="meta-pill" title="Availability Zone">
-          <span className="meta-label">Availability Zone</span>
+          <span className="meta-label">Zone</span>
           <span id="hdr-zone" className="mono-val">{zone || "--"}</span>
         </div>
         <div className="probe-group" aria-label="Kubernetes Probes">
